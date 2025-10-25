@@ -3,10 +3,15 @@
 
 .DATA
 ; [DATOS]
-filename DB '..\PLAYER.BIN',0     ; Nombre del archivo (usa \ en lugar de /)
-buffPantalla DB 320*200 DUP(0)            ; Buffer de pantalla
-buffJugador  DB 256 DUP(?)                ; Buffer para leer bytes del jugador
-handle      DW ?                          ; Handle del archivo
+spriteJugador   DB '..\PLAYER.BIN', 0
+spriteEnemigo   DB '..\ENEMY.BIN', 0
+spriteBala      DB '..\BULLET.BIN', 0
+
+buffPantalla    DB 320*200  DUP (0)            ; Buffer de pantalla
+maxBuffSize     EQU 264
+buffJugador     DB maxBuffSize DUP (?)                ; Buffer para leer bytes del jugador
+buffEnemigo     DB maxBuffSize DUP (?)                ; Buffer para leer bytes del enemigo
+handle          DW ?                          ; Handle del archivo
 
 ; [GRAFICOS]
 pantallaX   DW 320
@@ -31,13 +36,13 @@ Delay60 PROC
     RET
 Delay60 ENDP
 
-cargarObjeto PROC
+cargarObjeto PROC ; DI = filename, SI = buffer
     ;---------------------------------
     ; Abrir archivo
     ;---------------------------------
     mov AH, 3Dh          ; Función: Abrir archivo
     mov AL, 0            ; Modo lectura
-    pop DX
+    mov DX, DI
     int 21h
     jc  error_open
     mov handle, AX       ; Guardar handle
@@ -47,8 +52,8 @@ cargarObjeto PROC
     ;---------------------------------
     mov AH, 3Fh          ; Función: Leer archivo
     mov BX, handle
-    mov CX, 256          ; Leer hasta 256 bytes
-    lea DX, buffJugador
+    mov CX, 1024          ; Leer hasta 256 bytes
+    mov DX, SI
     int 21h
     jc  error_read
     mov SI, 0            ; Índice para el buffer
@@ -70,27 +75,26 @@ cargarObjeto PROC
 
 cargarObjeto ENDP
 
-dibujarJugador PROC
+dibujarObjeto PROC ; SI = buffer
     mov AX, 0A000h       ; Segmento de video
     mov ES, AX
 
-    lea SI, buffJugador   ; Inicio del buffer de datos del jugador
-
     mov BX, 0             ; Contador de píxeles
-    mov CX, [SI + 4]      ; Filas por recorrer
+    mov CX, 0
+    mov CL, [SI + 4]      ; Filas por recorrer
 
     mov AX, [SI + 2]
     mov y, AX             ; Fila inicial
 
     cld                   ; Incrementos positivos
-    dibujarJugador_filas:
+    dibujarObjeto_filas:
         push CX
-        mov CX, [SI + 4]      ; Columnas por recorrer
+        mov CL, [SI + 4]      ; Columnas por recorrer
 
         mov AX, [SI]
         mov x, AX             ; Columna inicial
 
-        dibujarJugador_columnas:
+        dibujarObjeto_columnas:
             ; Calcular coordenadas (DI = y*320 + x)
             mov AX, y
             mul pantallaX         ; AX *= 320
@@ -102,13 +106,13 @@ dibujarJugador PROC
             stosb
             inc BX
             inc x
-        loop dibujarJugador_columnas
+        loop dibujarObjeto_columnas
 
         inc y
         pop CX
-    loop dibujarJugador_filas
+    loop dibujarObjeto_filas
     ret
-dibujarJugador ENDP
+dibujarObjeto ENDP
 
 procesarInput PROC
     mov AH, 1h
@@ -151,8 +155,9 @@ procesarInput PROC
         lea SI, buffJugador
         mov AX, [SI]
 
-        cmp AX, 0
-        jle .return             ; si el jugador está en el borde izquierdo (x <= 0) no puede seguir moviendose
+        cmp AX, tamUnidad
+        jle .return             ; si el jugador está en el borde izquierdo (x <= tamUnidad) no puede seguir moviendose.
+        ; se compara con x <= tamUnidad y no x <= 0 para tener un pequeño offset
 
         sub AX, tamUnidad
         mov [SI], AX
@@ -182,19 +187,29 @@ main PROC
     mov AX, @data
     mov DS, AX
 
-
     ; Cambiar a modo de video 13h (320x200, 256 colores)
     mov AX, 0013h
     int 10h
 
-    lea AX, filename
-    push AX
+    lea DI, spriteJugador
+    lea SI, buffJugador
     call cargarObjeto
+
+    lea DI, spriteEnemigo
+    lea SI, buffEnemigo
+    call cargarObjeto
+
 
     main_loop:
         call procesarInput
         call limpiarPantalla
-        call dibujarJugador
+
+        lea SI, buffJugador
+        call dibujarObjeto
+
+        lea SI, buffEnemigo
+        call dibujarObjeto
+
         call Delay60
     jmp main_loop
 
