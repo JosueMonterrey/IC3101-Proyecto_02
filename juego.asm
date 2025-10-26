@@ -5,7 +5,7 @@
 
 ; [DATOS]
 spriteJugador   DB '..\PLAYER.BIN', 0
-spriteEnemigo   DB '..\ENEMY.BIN', 0
+spriteEnemigo   DB '..\ENEMY.BIN',  0
 spriteBala      DB '..\BULLET.BIN', 0
 handle          DW ?                    ; Handle del archivo a leer
 
@@ -37,6 +37,9 @@ enemigoDataLen      EQU 0006h   ; cada enemigo en el array de enemigos tiene 6 b
 enemigosPorFila     EQU 12      ; van a haber 12 enemigos por fila en la escena
 distanciaEnemigosX  EQU 26      ; pixeles que separan horizontalmente a dos enemigos
 distanciaEnemigosY  EQU 16      ; pixeles que separan vertical a dos enemigos
+velocidadEnemigos   EQU 1       ; cuantos pixeles por actualizacion se mueven los enemigos?
+dirEnemigos         DB  0       ; 0 -> se mueven a la derecha, 1 -> izquierda
+dirEnemigosTemp     DB  0       ; variable temporal para evitar que algunos enemigos se desfacen cuando cambia la direccion
 
 
 .CODE
@@ -289,8 +292,8 @@ dibujarBalas PROC
         mov AX, [DI + BX + 2]   ; AX = bala.posY
         cmp AX, 0
         jl  dibujarBalas_desactivarBala ; if (bala.posY < 10) desactivar.
-        cmp AX, 200
-        jg  dibujarBalas_desactivarBala ; if (bala.posY > 310) desactivar.
+        cmp AX, pantallaY
+        jg  dibujarBalas_desactivarBala ; if (bala.posY > 200) desactivar.
 
         mov [SI + 2], AX        ; buffBala.posY = bala.posY
 
@@ -346,6 +349,8 @@ posicionarEnemigos ENDP
 
 dibujarEnemigos PROC
     mov CX, -1
+    mov AL, dirEnemigos
+    mov dirEnemigosTemp, AL
     dibujarEnemigos_forEach_enemigo:
         inc CX
         cmp CX, arrayEnemigosLen
@@ -363,9 +368,40 @@ dibujarEnemigos PROC
         cmp AH, 0
         je  dibujarEnemigos_forEach_enemigo
 
+        mov AL, dirEnemigosTemp
+        cmp AL, 0
+        je  dibujarEnemigos_moverDerecha
+
+        dibujarEnemigos_moverIzquierda:
         mov AX, [DI + BX]                   ; AX = arrayEnemigos[enemigoIndex].posX
+        sub AX, velocidadEnemigos
+        mov [DI + BX], AX
         mov [SI], AX                        ; buffEnemigo.posX = AX
 
+        cmp AX, 0
+        jg  dibujarEnemigos_actualizarPosY  ; si la posicion del enemigo es 0, hay que ir hacia la otra direccion
+        mov dirEnemigos, 0            ; ahora se mueven a la derecha
+
+        jmp dibujarEnemigos_actualizarPosY
+
+        dibujarEnemigos_moverDerecha:
+        mov AX, [DI + BX]                   ; AX = arrayEnemigos[enemigoIndex].posX
+        add AX, velocidadEnemigos
+        mov [DI + BX], AX
+        mov [SI], AX                        ; buffEnemigo.posX = AX
+
+        xor AX, AX
+        mov AL, [SI + 4]
+        mov DX, pantallaX
+        sub DX, AX
+        mov AX, [DI + BX]
+        cmp AX, DX                   
+        jl  dibujarEnemigos_actualizarPosY  ; si la posicion del enemigo es 0, hay que ir hacia la otra direccion
+        mov dirEnemigos, 1            ; ahora se mueven a la izquierda
+
+        jmp dibujarEnemigos_actualizarPosY
+
+        dibujarEnemigos_actualizarPosY:
         mov AX, [DI + BX + 2]               ; AX = arrayEnemigos[enemigoIndex].posY
         mov [SI + 2], AX                    ; buffEnemigo.posY = AX
 
