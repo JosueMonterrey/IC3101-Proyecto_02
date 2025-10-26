@@ -13,7 +13,11 @@ buffJugador     DB 264 DUP (?) ; Buffer para leer bytes del jugador
 buffEnemigo     DB 264 DUP (?) ; Buffer para leer bytes del enemigo
 buffBala        DB 264 DUP (?) ; Buffer para leer bytes de la bala
 
-arrayBalas      DB 300 DUP (0)  ; Informacion de cada bala en la escena [posX, posY, estaActiva, desplazamiento]
+; Informacion de cada bala en la escena [posX (WORD), posY (WORD), direccion (BYTE), desplazamiento (BYTE)]
+arrayBalas      DB 300 DUP (0)
+
+; Informacion de cada enegimo en la escena [posX (WORD), posY (WORD), estaVivo (BYTE), puedeDisparar (BYTE)]
+arrayEnemigos   DB 288 DUP (0)
 
 ; [GRAFICOS]
 pantallaX   DW 320
@@ -22,11 +26,17 @@ x           DW 0
 y           DW 0
 
 ; [GAMEPLAY]
-tamUnidad           DW  8
-arrayBalasLen       EQU 0032h   ; 50 en decimal
-balaDataLen         EQU 0006h
+tamUnidad           DW  0008h
+
+arrayBalasLen       EQU 0032h   ; 50 en decimal (pueden haber maximo 50 balas en escena)
+balaDataLen         EQU 0006h   ; cada bala en el array de balas tiene 6 bytes de informacion
 balaJugadorOffsetX  EQU 05h     ; sin offset la bala spawnea en la esquina del sprite del jugador en vez del centro
 
+arrayEnemigosLen    EQU 0030h   ; 48 en decimal (hay 48 enemigos en escena max)
+enemigoDataLen      EQU 0006h   ; cada enemigo en el array de enemigos tiene 6 bytes de informacion
+enemigosPorFila     EQU 12      ; van a haber 12 enemigos por fila en la escena
+distanciaEnemigosX  EQU 26      ; pixeles que separan horizontalmente a dos enemigos
+distanciaEnemigosY  EQU 16      ; pixeles que separan vertical a dos enemigos
 
 
 .CODE
@@ -299,6 +309,76 @@ dibujarBalas PROC
     ret
 dibujarBalas ENDP
 
+posicionarEnemigos PROC
+    lea SI, buffEnemigo
+    mov AX, [SI]            ; posActualX = posInicialX
+    mov DX, [SI + 2]        ; posActualY = posInicialY
+
+    lea DI, arrayEnemigos
+
+    mov BX, -enemigoDataLen
+    mov CX, 0               ; contador de columnas
+    posicionarEnemigos_forEach_enemigo:
+        add BX, enemigoDataLen
+        cmp BX, enemigoDataLen * arrayEnemigosLen
+        jge posicionarEnemigos_return
+
+        mov [BX + DI], AX       ; enemigo.posX = posActualX
+        mov [BX + DI + 2], DX   ; enemigo.posY = posActualY
+
+        mov [BX + DI + 4], 1   ; enemigo.estaVivo = 1
+
+        add AX, distanciaEnemigosX  ; posicion del siguiente enemigo
+
+        inc CX                      ; siguiente columnas
+        cmp CX, enemigosPorFila
+        jl  posicionarEnemigos_forEach_enemigo ; si no ha llegado al final de la fila continuar iterando normalmente
+
+        mov CX, 0               ; reiniciar contador de columnas
+        mov AX, [SI]            ; posActualX = posInicialX 
+        add DX, distanciaEnemigosY
+
+        jmp posicionarEnemigos_forEach_enemigo
+
+    posicionarEnemigos_return:
+    ret
+posicionarEnemigos ENDP
+
+dibujarEnemigos PROC
+    mov CX, -1
+    dibujarEnemigos_forEach_enemigo:
+        inc CX
+        cmp CX, arrayEnemigosLen
+        jge dibujarEnemigos_return          ; salir del ciclo si ya iteramos sobre todos los enemigos del array
+
+        mov AX, enemigoDataLen
+        mov BX, CX
+        mul BX
+        mov BX, AX                          ; BX = enemigoIndex
+
+        lea DI, arrayEnemigos
+        lea SI, buffEnemigo
+
+        mov AH, [DI + BX + 4]               ; AH = enemigo.estaVivo
+        cmp AH, 0
+        je  dibujarEnemigos_forEach_enemigo
+
+        mov AX, [DI + BX]                   ; AX = arrayEnemigos[enemigoIndex].posX
+        mov [SI], AX                        ; buffEnemigo.posX = AX
+
+        mov AX, [DI + BX + 2]               ; AX = arrayEnemigos[enemigoIndex].posY
+        mov [SI + 2], AX                    ; buffEnemigo.posY = AX
+
+        push CX
+        call dibujarObjeto
+        pop CX
+
+        jmp dibujarEnemigos_forEach_enemigo
+    
+    dibujarEnemigos_return:
+    ret
+dibujarEnemigos ENDP
+
 main PROC
     mov AX, @data
     mov DS, AX
@@ -319,6 +399,8 @@ main PROC
     lea SI, buffBala
     call cargarObjeto
 
+    call posicionarEnemigos
+
     main_loop:
         call procesarInput
         call limpiarPantalla
@@ -326,9 +408,7 @@ main PROC
         lea SI, buffJugador
         call dibujarObjeto          ; dibujar jugador
 
-        lea SI, buffEnemigo
-        call dibujarObjeto          ; dibujar enemigo.s
-
+        call dibujarEnemigos
         call dibujarBalas
 
         call Delay60
