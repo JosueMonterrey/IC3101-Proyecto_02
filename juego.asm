@@ -2,25 +2,32 @@
 .STACK 100h
 
 .DATA
+
 ; [DATOS]
 spriteJugador   DB '..\PLAYER.BIN', 0
 spriteEnemigo   DB '..\ENEMY.BIN', 0
 spriteBala      DB '..\BULLET.BIN', 0
+handle          DW ?                    ; Handle del archivo a leer
 
-buffPantalla    DB 320*200  DUP (0)            ; Buffer de pantalla
-maxBuffSize     EQU 264
-buffJugador     DB maxBuffSize DUP (?)                ; Buffer para leer bytes del jugador
-buffEnemigo     DB maxBuffSize DUP (?)                ; Buffer para leer bytes del enemigo
-handle          DW ?                          ; Handle del archivo
+buffJugador     DB 264 DUP (?) ; Buffer para leer bytes del jugador
+buffEnemigo     DB 264 DUP (?) ; Buffer para leer bytes del enemigo
+buffBala        DB 264 DUP (?) ; Buffer para leer bytes de la bala
+
+arrayBalas      DB 300 DUP (0)  ; Informacion de cada bala en la escena [posX, posY, estaActiva, desplazamiento]
 
 ; [GRAFICOS]
 pantallaX   DW 320
 pantallaY   DW 200
-x       DW 0
-y       DW 0
+x           DW 0
+y           DW 0
 
 ; [GAMEPLAY]
-tamUnidad DW 8
+tamUnidad           DW  8
+arrayBalasLen       EQU 0032h   ; 50 en decimal
+balaDataLen         EQU 0006h
+balaJugadorOffsetX  EQU 05h     ; sin offset la bala spawnea en la esquina del sprite del jugador en vez del centro
+
+
 
 .CODE
 
@@ -164,9 +171,11 @@ procesarInput PROC
         jmp .return
     
     .inputTeclaDisparar:
-        mov AH, 02
-        mov DL, 5Eh
-        int 21h
+        lea DI, buffJugador
+        mov SI, [DI]
+        mov DX, [DI + 2]
+        ; mov CL, -8
+        call dispararBala   ; SI = posX, DX = poxY, CL = displazamiento
         jmp .return
 
     .return:
@@ -174,6 +183,10 @@ procesarInput PROC
 procesarInput ENDP
 
 limpiarPantalla PROC
+    mov AH, 02h
+    mov DL, 0Dh
+    int 21h
+
     mov AX, 0A000h
     mov ES, AX              ; apuntar a memoria de video
     xor DI, DI
@@ -182,6 +195,109 @@ limpiarPantalla PROC
     rep stosw               ; llenar la memoria con 0
     ret
 limpiarPantalla ENDP
+
+dispararBala PROC   ; SI = posX, DX = poxY, CL = displazamiento
+    ; la idea es iterar por todo el array de balas hasta encontrar un campo libre
+    ; si no encuentra uno en porque ya hay 50 balas en pantalla (demasiadas)
+    mov CX, -1                      ; balaIndex
+    dispararBala_siguienteBala:
+        inc CX                      ; balaIndex++
+
+        cmp CX, arrayBalasLen
+        jge dispararBala_return     ; si ya iteramos por todas la balas y no encontramos un espacio libre: return
+
+        mov AX, CX
+        mov BX, balaDataLen
+        mul BX
+        mov BX, AX                  ; offset bala
+
+        lea DI, arrayBalas
+        lea SI, buffJugador
+
+        mov AH, [DI + BX + 4]       ; AH = bala.dir
+        cmp AH, 0
+        jne  dispararBala_siguienteBala     ; if (espacio_en_uso) continue
+
+        mov AX, [SI]            ; AX = jugador.posX
+        add AX, balaJugadorOffsetX
+        mov [DI + BX], AX       ; arrayBalas[indexBala].posX = jugador.posX
+
+        mov AX, [SI + 2]        ; AX = jugador.posY
+        mov [DI + BX + 2], AX   ; arrayBalas[indexBala].posY = jugador.posY
+
+        ; dir=1 -> sube, dir=2 -> baja
+        mov AH, 1               ; dir = 1
+        mov AL, 8               ; desp = 1
+        mov [DI + BX + 4], AH
+        mov [DI + BX + 5], AL
+    
+    dispararBala_return:
+    ret
+dispararBala ENDP
+
+dibujarBalas PROC
+    mov CX, -1
+    dibujarBalas_forEach_bala:
+        inc CX                      ; balaIndex++
+
+        cmp CX, arrayBalasLen
+        jge dibujarBalas_return     ; si ya iteramos por todas la balas y no encontramos un espacio libre: return
+
+        mov AX, CX
+        mov BX, balaDataLen
+        mul BX
+        mov BX, AX                  ; offset bala
+
+        lea DI, arrayBalas
+        lea SI, buffBala
+
+        mov AH, [DI + BX + 4]   ; AH = bala.dir
+        mov AL, [DI + BX + 5]   ; AL = bala.desp
+
+        cmp AH, 0
+        je  dibujarBalas_forEach_bala
+        
+        cmp AH, 1
+        je  dibujarBalas_subir
+
+        ; aplicar desplazamiento cuando bala.dir = 2
+        dibujarBalas_bajar:
+        mov AH, 0
+        add [DI + BX + 2], AX
+        jmp dibujarBalas_actualizarBuffer
+
+        ; aplicar desplazamiento cuando bala.dir = 1
+        dibujarBalas_subir:
+        mov AH, 0
+        sub [DI + BX + 2], AX
+        jmp dibujarBalas_actualizarBuffer
+
+        dibujarBalas_actualizarBuffer:
+        mov AX, [DI + BX]       ; AX = bala.posX
+        mov [SI], AX            ; buffBala.posX = bala.posX
+
+        mov AX, [DI + BX + 2]   ; AX = bala.posY
+        cmp AX, 0
+        jl  dibujarBalas_desactivarBala ; if (bala.posY < 10) desactivar.
+        cmp AX, 200
+        jg  dibujarBalas_desactivarBala ; if (bala.posY > 310) desactivar.
+
+        mov [SI + 2], AX        ; buffBala.posY = bala.posY
+
+        push CX
+        call dibujarObjeto
+        pop CX
+
+        jmp dibujarBalas_forEach_bala
+
+        dibujarBalas_desactivarBala:
+        mov [DI + BX + 4], 0000h
+
+    jmp dibujarBalas_forEach_bala
+
+    dibujarBalas_return:
+    ret
+dibujarBalas ENDP
 
 main PROC
     mov AX, @data
@@ -199,16 +315,21 @@ main PROC
     lea SI, buffEnemigo
     call cargarObjeto
 
+    lea DI, spriteBala
+    lea SI, buffBala
+    call cargarObjeto
 
     main_loop:
         call procesarInput
         call limpiarPantalla
 
         lea SI, buffJugador
-        call dibujarObjeto
+        call dibujarObjeto          ; dibujar jugador
 
         lea SI, buffEnemigo
-        call dibujarObjeto
+        call dibujarObjeto          ; dibujar enemigo.s
+
+        call dibujarBalas
 
         call Delay60
     jmp main_loop
