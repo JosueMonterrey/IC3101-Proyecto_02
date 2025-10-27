@@ -9,15 +9,17 @@ spriteEnemigo   DB '..\ENEMY.BIN',  0
 spriteBala      DB '..\BULLET.BIN', 0
 handle          DW ?                    ; Handle del archivo a leer
 
+buffPantalla    DB 64000 DUP (?)
 buffJugador     DB 264 DUP (?) ; Buffer para leer bytes del jugador
 buffEnemigo     DB 264 DUP (?) ; Buffer para leer bytes del enemigo
-buffBala        DB 264 DUP (?) ; Buffer para leer bytes de la bala
+buffBala        DB 32 DUP (?) ; Buffer para leer bytes de la bala
+buffTexto       DB 10 DUP (?)   ; buffer para leer bytes de texto
 
 ; Informacion de cada bala en la escena [posX (WORD), posY (WORD), direccion (BYTE), desplazamiento (BYTE)]
 arrayBalas      DB 300 DUP (0)
 
-; Informacion de cada enegimo en la escena [posX (WORD), posY (WORD), estaVivo (BYTE), puedeDisparar (BYTE)]
-arrayEnemigos   DB 288 DUP (0)
+; Informacion de cada enemigo en la escena [posX (WORD), posY (WORD), estaVivo (BYTE), puedeDisparar (BYTE)]
+arrayEnemigos   DB 330 DUP (0)
 
 ; [GRAFICOS]
 pantallaX   DW 320
@@ -25,36 +27,62 @@ pantallaY   DW 200
 x           DW 0
 y           DW 0
 
+puntosText      DB "Puntos: $"
+vidasText       DB " Vidas: $"
+gameOverText    DB 0Dh, 0Ah, 0Ah,  "GAME OVER!", 0Dh, 0Ah, 0Ah, "$"
+
 ; [GAMEPLAY]
+frameCounter        DW  0000h
+fps                 EQU 10
 tamUnidad           DW  0008h
+
+puntos              DW  0000h
+vidas               DB  01h     ; 3 vidas como maximo
 
 arrayBalasLen       EQU 0032h   ; 50 en decimal (pueden haber maximo 50 balas en escena)
 balaDataLen         EQU 0006h   ; cada bala en el array de balas tiene 6 bytes de informacion
-balaJugadorOffsetX  EQU 05h     ; sin offset la bala spawnea en la esquina del sprite del jugador en vez del centro
+jugadorBalaOffset   EQU 06h     ; sin offset la bala spawnea en la esquina del sprite del jugador en vez del centro
+enemigoBalaOffset   EQU 02h     ; sin offset la bala spawnea en la esquina del sprite del jugador en vez del centro
 
-arrayEnemigosLen    EQU 0030h   ; 48 en decimal (hay 48 enemigos en escena max)
+tiempoDeDisparo     EQU 10      ; 10 frames entre disparo del jugador
+disparoCoolDown     DB  0
+
+arrayEnemigosLen    EQU 002Ch   ; hay 44 enemigos en escena max
 enemigoDataLen      EQU 0006h   ; cada enemigo en el array de enemigos tiene 6 bytes de informacion
-enemigosPorFila     EQU 12      ; van a haber 12 enemigos por fila en la escena
-distanciaEnemigosX  EQU 26      ; pixeles que separan horizontalmente a dos enemigos
+enemigosPorFila     EQU 11      ; van a haber n enemigos por fila en la escena. (MAX=16, FFh)
+distanciaEnemigosX  EQU 24      ; pixeles que separan horizontalmente a dos enemigos
 distanciaEnemigosY  EQU 16      ; pixeles que separan vertical a dos enemigos
-velocidadEnemigos   EQU 1       ; cuantos pixeles por actualizacion se mueven los enemigos?
+velocidadEnemigos   EQU 8       ; cuantos pixeles por actualizacion se mueven los enemigos?
 dirEnemigos         DB  0       ; 0 -> se mueven a la derecha, 1 -> izquierda
 dirEnemigosTemp     DB  0       ; variable temporal para evitar que algunos enemigos se desfacen cuando cambia la direccion
+pantallaBorderSpace EQU 8       ; cantidad de pixeles a los lados de los bordes para que los enemigos no se salgan de la pantalla
+enemigoDisparoProb  EQU 25      ; (255 / enemigoDisparoProb)%
+enemigosMovY        DW  0020h     ; la posicion inicial de los enemigos (Se rompe todo si es menos que 000Ah!!!)
+
 
 
 .CODE
 
 Delay60 PROC
-    MOV CX, 200  ; ajustar según velocidad del CPU
-    D1:
-        MOV DX, 200
-    D2:
-        DEC DX
-        JNZ D2
-        DEC CX
-        JNZ D1
+    ; MOV CX, 400  ; ajustar según velocidad del CPU
+    ; D1:
+    ;     MOV DX, 400
+    ; D2:
+    ;     DEC DX
+    ;     JNZ D2
+    ;     DEC CX
+    ;     JNZ D1
     RET
 Delay60 ENDP
+
+byteAleatorio PROC  ; ret: AL = byte aleatorio
+    in al, 40h       ; lee el contador del temporizador
+    mov ah, al
+    in al, 40h       ; léelo de nuevo (más mezcla)
+    xor al, ah
+
+    ret
+byteAleatorio ENDP
 
 cargarObjeto PROC ; DI = filename, SI = buffer
     ;---------------------------------
@@ -115,15 +143,19 @@ dibujarObjeto PROC ; SI = buffer
         mov x, AX             ; Columna inicial
 
         dibujarObjeto_columnas:
-            ; Calcular coordenadas (DI = y*320 + x)
+            ; Calcular coordenadas (DX = y*320 + x)
             mov AX, y
             mul pantallaX         ; AX *= 320
             add AX, x
-            mov DI, AX
+            mov DX, AX
 
             ; Dibujar píxel
             mov AL, [SI + BX + 5] ; Color del píxel
-            stosb
+            ; stosb
+            lea DI, buffPantalla
+            add DI, DX
+            mov [DI], AL
+            
             inc BX
             inc x
         loop dibujarObjeto_columnas
@@ -184,65 +216,92 @@ procesarInput PROC
         jmp .return
     
     .inputTeclaDisparar:
+        cmp disparoCoolDown, 0
+        jne .return                 ; solo disparar si el cooldown terminó
+        
+        mov disparoCoolDown, tiempoDeDisparo    ; resetear cooldown
+
         lea DI, buffJugador
-        mov SI, [DI]
+        mov AX, [DI]
         mov DX, [DI + 2]
-        ; mov CL, -8
-        call dispararBala   ; SI = posX, DX = poxY, CL = displazamiento
+        mov CH, 1
+        mov CL, 8
+        mov SI, jugadorBalaOffset
+        call dispararBala   ; AX = posX, DX = posY, CH = dir, CL = disp, SI = spawnOffset
         jmp .return
 
     .return:
         ret
 procesarInput ENDP
 
+dibujarPantalla PROC
+    lea SI, buffPantalla
+    
+    mov AX, 0A000h           ; segmento de memoria de video
+    mov ES, AX
+
+    xor DI, DI              ; destino = inicio de VRAM
+    mov CX, 320*200/2   ; 320*200 = 64000 bytes → 32000 palabras
+    rep movsw               ; copiar buffer (64 KB aprox)
+    
+    ret
+dibujarPantalla ENDP
+
 limpiarPantalla PROC
     mov AH, 02h
     mov DL, 0Dh
     int 21h
 
-    mov AX, 0A000h
-    mov ES, AX              ; apuntar a memoria de video
-    xor DI, DI
-    mov CX, 320*200 / 2     ; limpia 2 píxeles por iteración (usa MOVSW)
-    xor AX, AX              ; color = 0 (negro)
-    rep stosw               ; llenar la memoria con 0
+    mov AX, @data
+    mov ES, AX
+    mov AL, 00h
+
+    lea DI, buffPantalla
+
+    mov CX, 320*200         ; recorrer todos los pixeles
+    rep stosb               ; llenar el buffer
     ret
 limpiarPantalla ENDP
 
-dispararBala PROC   ; SI = posX, DX = poxY, CL = displazamiento
+vSync PROC
+    mov dx, 03DAh
+    esperar_fuera:
+        in al, dx
+        test al, 08h
+        jnz esperar_fuera
+    esperar_dentro:
+        in al, dx
+        test al, 08h
+        jz esperar_dentro
+    ret
+vSync ENDP
+
+dispararBala PROC   ; AX = posX, DX = posY, CH = dir, CL = disp, SI = spawnOffset
     ; la idea es iterar por todo el array de balas hasta encontrar un campo libre
     ; si no encuentra uno en porque ya hay 50 balas en pantalla (demasiadas)
-    mov CX, -1                      ; balaIndex
+    mov BX, -balaDataLen
     dispararBala_siguienteBala:
-        inc CX                      ; balaIndex++
+        add BX, balaDataLen
 
-        cmp CX, arrayBalasLen
+        cmp BX, balaDataLen * arrayBalasLen
         jge dispararBala_return     ; si ya iteramos por todas la balas y no encontramos un espacio libre: return
 
-        mov AX, CX
-        mov BX, balaDataLen
-        mul BX
-        mov BX, AX                  ; offset bala
-
         lea DI, arrayBalas
-        lea SI, buffJugador
 
+        push AX
         mov AH, [DI + BX + 4]       ; AH = bala.dir
         cmp AH, 0
+        pop AX
         jne  dispararBala_siguienteBala     ; if (espacio_en_uso) continue
 
-        mov AX, [SI]            ; AX = jugador.posX
-        add AX, balaJugadorOffsetX
-        mov [DI + BX], AX       ; arrayBalas[indexBala].posX = jugador.posX
+        add AX, SI
+        mov [DI + BX], AX       ; arrayBalas[indexBala].posX = posX
 
-        mov AX, [SI + 2]        ; AX = jugador.posY
-        mov [DI + BX + 2], AX   ; arrayBalas[indexBala].posY = jugador.posY
+        mov [DI + BX + 2], DX   ; arrayBalas[indexBala].posY = posY
 
         ; dir=1 -> sube, dir=2 -> baja
-        mov AH, 1               ; dir = 1
-        mov AL, 8               ; desp = 1
-        mov [DI + BX + 4], AH
-        mov [DI + BX + 5], AL
+        mov [DI + BX + 4], CH
+        mov [DI + BX + 5], CL
     
     dispararBala_return:
     ret
@@ -290,9 +349,11 @@ dibujarBalas PROC
         mov [SI], AX            ; buffBala.posX = bala.posX
 
         mov AX, [DI + BX + 2]   ; AX = bala.posY
-        cmp AX, 0
+        cmp AX, pantallaBorderSpace
         jl  dibujarBalas_desactivarBala ; if (bala.posY < 10) desactivar.
-        cmp AX, pantallaY
+        mov DX, pantallaY
+        sub DX, pantallaBorderSpace
+        cmp AX, DX
         jg  dibujarBalas_desactivarBala ; if (bala.posY > 200) desactivar.
 
         mov [SI + 2], AX        ; buffBala.posY = bala.posY
@@ -314,32 +375,64 @@ dibujarBalas ENDP
 
 posicionarEnemigos PROC
     lea SI, buffEnemigo
-    mov AX, [SI]            ; posActualX = posInicialX
-    mov DX, [SI + 2]        ; posActualY = posInicialY
+
+    mov AX, [SI]
+    mov x, AX               ; x = posInicialX
+
+    ; mov AX, [SI + 2]
+    mov AX, enemigosMovY
+    mov y, AX               ; y = posInicialY
 
     lea DI, arrayEnemigos
 
+
+    xor DX, DX
+    mov AX, arrayEnemigosLen
+    mov BX, enemigosPorFila
+    div BX
+    mov CH, AL
+    dec CH                  ; cantEnemigos/enemigosPorFila = cantFilas. -1 para hacerlo 0-based
+    mov CL, 0               ; contador de columnas
+    
     mov BX, -enemigoDataLen
-    mov CX, 0               ; contador de columnas
     posicionarEnemigos_forEach_enemigo:
         add BX, enemigoDataLen
         cmp BX, enemigoDataLen * arrayEnemigosLen
         jge posicionarEnemigos_return
 
+        mov AX, x
         mov [BX + DI], AX       ; enemigo.posX = posActualX
-        mov [BX + DI + 2], DX   ; enemigo.posY = posActualY
 
-        mov [BX + DI + 4], 1   ; enemigo.estaVivo = 1
+        mov AX, y
+        mov [BX + DI + 2], AX   ; enemigo.posY = posActualY
 
-        add AX, distanciaEnemigosX  ; posicion del siguiente enemigo
+        mov AH, 1
+        mov [BX + DI + 4], AH   ; enemigo.estaVivo = true
 
-        inc CX                      ; siguiente columnas
-        cmp CX, enemigosPorFila
+        mov AX, distanciaEnemigosX
+        add x, AX               ; posicion del siguiente enemigo
+
+        cmp CH, 0
+        jg  posicionarEnemigos_siguienteColumna
+
+        mov AL, 1
+        mov [BX + DI + 5], AL   ; enemigos.puedeDisparar = true
+
+        posicionarEnemigos_siguienteColumna:
+        inc CL                      ; siguiente columnas
+        cmp CL, enemigosPorFila
         jl  posicionarEnemigos_forEach_enemigo ; si no ha llegado al final de la fila continuar iterando normalmente
 
-        mov CX, 0               ; reiniciar contador de columnas
-        mov AX, [SI]            ; posActualX = posInicialX 
-        add DX, distanciaEnemigosY
+        mov CL, 0               ; reiniciar contador de columnas
+
+        mov AX, [SI]            
+        mov x, AX               ; posActualX = posInicialX 
+
+        mov AX, distanciaEnemigosY
+        add y, AX               ; siguiente fila
+
+        dec CH                  ; siguiente fila contador
+        
 
         jmp posicionarEnemigos_forEach_enemigo
 
@@ -368,40 +461,9 @@ dibujarEnemigos PROC
         cmp AH, 0
         je  dibujarEnemigos_forEach_enemigo
 
-        mov AL, dirEnemigosTemp
-        cmp AL, 0
-        je  dibujarEnemigos_moverDerecha
-
-        dibujarEnemigos_moverIzquierda:
         mov AX, [DI + BX]                   ; AX = arrayEnemigos[enemigoIndex].posX
-        sub AX, velocidadEnemigos
-        mov [DI + BX], AX
         mov [SI], AX                        ; buffEnemigo.posX = AX
 
-        cmp AX, 0
-        jg  dibujarEnemigos_actualizarPosY  ; si la posicion del enemigo es 0, hay que ir hacia la otra direccion
-        mov dirEnemigos, 0            ; ahora se mueven a la derecha
-
-        jmp dibujarEnemigos_actualizarPosY
-
-        dibujarEnemigos_moverDerecha:
-        mov AX, [DI + BX]                   ; AX = arrayEnemigos[enemigoIndex].posX
-        add AX, velocidadEnemigos
-        mov [DI + BX], AX
-        mov [SI], AX                        ; buffEnemigo.posX = AX
-
-        xor AX, AX
-        mov AL, [SI + 4]
-        mov DX, pantallaX
-        sub DX, AX
-        mov AX, [DI + BX]
-        cmp AX, DX                   
-        jl  dibujarEnemigos_actualizarPosY  ; si la posicion del enemigo es 0, hay que ir hacia la otra direccion
-        mov dirEnemigos, 1            ; ahora se mueven a la izquierda
-
-        jmp dibujarEnemigos_actualizarPosY
-
-        dibujarEnemigos_actualizarPosY:
         mov AX, [DI + BX + 2]               ; AX = arrayEnemigos[enemigoIndex].posY
         mov [SI + 2], AX                    ; buffEnemigo.posY = AX
 
@@ -414,6 +476,314 @@ dibujarEnemigos PROC
     dibujarEnemigos_return:
     ret
 dibujarEnemigos ENDP
+
+moverEnemigos PROC
+    mov CX, -1
+    mov AL, dirEnemigos
+    mov dirEnemigosTemp, AL
+    moverEnemigos_forEach_enemigo:
+        inc CX
+        cmp CX, arrayEnemigosLen
+        jge moverEnemigos_return          ; salir del ciclo si ya iteramos sobre todos los enemigos del array
+
+        mov AX, enemigoDataLen
+        mov BX, CX
+        mul BX
+        mov BX, AX                          ; BX = enemigoIndex
+
+        lea SI, buffEnemigo
+        lea DI, arrayEnemigos
+
+        mov AH, [DI + BX + 4]               ; AH = enemigo.estaVivo
+        cmp AH, 0
+        je  moverEnemigos_forEach_enemigo
+
+        mov AL, dirEnemigosTemp
+        cmp AL, 0
+        je  moverEnemigos_moverDerecha
+
+        moverEnemigos_moverIzquierda:
+            mov AX, [DI + BX]                   ; AX = arrayEnemigos[enemigoIndex].posX
+            sub AX, velocidadEnemigos
+            mov [DI + BX], AX
+
+            cmp AX, pantallaBorderSpace
+            jg  moverEnemigos_calcularDisparo  ; si la posicion del enemigo es 0, hay que ir hacia la otra direccion
+            mov dirEnemigos, 0            ; ahora se mueven a la derecha
+            push CX
+            push BX
+            push DI
+            call acercarEnemigos
+            pop DI
+            pop BX
+            pop CX
+            
+            jmp moverEnemigos_calcularDisparo
+
+        moverEnemigos_moverDerecha:
+            mov AX, [DI + BX]                   ; AX = arrayEnemigos[enemigoIndex].posX
+            add AX, velocidadEnemigos
+            mov [DI + BX], AX
+
+            xor DX, DX
+            mov DL, [SI + 4]
+            mov AX, [DI + BX]
+            add AX, DX
+            add AX, pantallaBorderSpace
+
+            cmp AX, pantallaX
+            jl  moverEnemigos_calcularDisparo  ; si la posicion del enemigo es 0, hay que ir hacia la otra direccion
+            mov dirEnemigos, 1            ; ahora se mueven a la izquierda
+            push CX
+            push BX
+            push DI
+            call acercarEnemigos
+            pop DI
+            pop BX
+            pop CX
+
+        moverEnemigos_calcularDisparo:
+        mov AH, [DI + BX + 5]               ; AH = enemigo.puedeDisparar
+        cmp AH, 0
+        je  moverEnemigos_forEach_enemigo
+
+        call byteAleatorio
+        cmp AL, enemigoDisparoProb
+        jae moverEnemigos_forEach_enemigo ; rng para para disparar
+
+        push CX
+        mov AX, [DI + BX]       ; AX = enemigo.posX
+        mov DX, [DI + BX + 2]   ; DX = enemigo.posY
+        add DX, 5               ; añadir un poco de offset para que no spawneen dentro de los enemigos y se maten solos
+        mov CH, 2               ; la bala va para abajo
+        mov CL, 8               ; y se mueve a 8 unidades por frame
+        mov SI, enemigoBalaOffset
+        call dispararBala   ; AX = posX, DX = posY, CH = dir, CL = disp, SI = balaOffset
+        pop CX
+
+        jmp moverEnemigos_forEach_enemigo
+    
+    moverEnemigos_return:
+    ret
+moverEnemigos ENDP
+
+acercarEnemigos PROC
+    mov CX, -1
+    acercarEnemigos_forEach_enemigo:
+        inc CX
+        cmp CX, arrayEnemigosLen
+        jge acercarEnemigos_return          ; salir del ciclo si ya iteramos sobre todos los enemigos del array
+
+        mov AX, enemigoDataLen
+        mov BX, CX
+        mul BX
+        mov BX, AX                          ; BX = enemigoIndex
+
+        lea DI, arrayEnemigos
+        mov AX, 1
+        add [DI + BX + 2], AX               ; bajar enemigo
+        jmp acercarEnemigos_forEach_enemigo
+
+    acercarEnemigos_return:
+    ret
+acercarEnemigos ENDP
+
+colisionConJugador PROC     ; SI = indexBala
+    lea DI, buffJugador
+    xor BX, BX
+    mov BL, [DI + 4]    ; BX = tamaño del sprite del jugador
+
+    mov AX, [SI]    ; bala.posX
+    mov DX, [DI]    ; jugador.posX
+
+    cmp AX, DX
+    jl  colisionConJugador_return ; si la bala está más a la izquierda del jugador no hay colision
+
+    add DX, BX  ; posX de la esquina derecha del sprite del jugador
+    cmp AX, DX
+    jg  colisionConJugador_return ; si la bala está más a la derecha del jugador no hay colision
+
+    mov AX, [SI + 2]    ; bala.posY
+    mov DX, [DI + 2]    ; jugador.posY
+
+    cmp AX, DX
+    jl  colisionConJugador_return ; si la bala está más arriba del jugador no hay colision
+
+    add DX, BX  ; posY del lado inferior del sprite del jugador
+    cmp AX, DX
+    jg  colisionConJugador_return ; si la bala está más abajo del jugador no hay colision
+
+    ; sí hay colision!
+    mov AL, vidas
+    dec AL
+    mov vidas, AL          ; -1 hp
+
+    mov AL, 0
+    mov [SI + 4], AL       ; set bala desactivada
+
+    colisionConJugador_return:
+    ret
+colisionConJugador ENDP
+
+colisionConEnemigo PROC     ; DI = indexEnemigo, SI = indexBala, BX = tamaño sprite enemigo
+    mov AL, [DI + 4]
+    cmp AL, 0
+    je  colisionConEnemigo_return ; si el enemigo está muerto no chequear colisiones con él
+
+    mov AX, [SI]    ; bala.posX
+    mov DX, [DI]    ; enemigo.posX
+
+    cmp AX, DX
+    jl  colisionConEnemigo_return ; si la bala está más a la izquierda del enemigo no hay colision
+
+    add DX, BX  ; posX de la esquina derecha del sprite del enemigo
+    cmp AX, DX
+    jg  colisionConEnemigo_return ; si la bala está más a la derecha del enemigo no hay colision
+
+    mov AX, [SI + 2]    ; bala.posY
+    mov DX, [DI + 2]    ; enemigo.posY
+
+    cmp AX, DX
+    jl  colisionConEnemigo_return ; si la bala está más arriba del enemigo no hay colision
+
+    add DX, BX  ; posY del lado inferior del sprite del enemigo
+    cmp AX, DX
+    jg  colisionConEnemigo_return ; si la bala está más abajo del enemigo no hay colision
+
+    ; sí hay colision!
+    mov AX, puntos
+    inc AX
+    mov puntos, AX          ; aumentar puntos
+
+    mov AL, 0
+    mov [SI + 4], AL       ; set bala desactivada
+    mov [DI + 4], AL       ; set enemigo muerto
+
+
+    ; TODO ESTO CALCULA SI HAY UN ENEMIGO DETRAS DEL QUE ACABA DE MORIR.
+    ; Y SI HAY OBTENEMOS SU INDICE EN MEMORIA Y LE PONEMOS QUE PUEDA DISPARAR
+    ; DI = arrayEnemigos[enemigoIndex]
+    push DI
+    mov AX, DI
+    lea DI, arrayEnemigos   ; DI = arrayEnemigos
+    sub AX, DI              ; AX = enemigoIndex
+    pop DI
+
+    cmp AX, enemigosPorFila ; Si el enemigo esta en la ultima fila, continuar
+    jl colisionConEnemigo_return
+
+    mov AL, [DI + 5]    ; AL = enemigo.puedeDisparar
+    sub DI, enemigosPorFila * enemigoDataLen
+    mov [DI + 5], AL  ; enemigoAtras = enemigo.puedeDisparar
+
+    colisionConEnemigo_return:
+    ret
+colisionConEnemigo ENDP
+
+calcularColisiones PROC
+    mov CX, arrayBalasLen
+    calcularColisiones_forEach_bala:
+        mov AX, CX
+        dec AX
+        mov BX, balaDataLen
+        mul BX
+        lea SI, arrayBalas
+        add SI, AX                      ; SI = index de la bala actual en el array de balas
+
+        mov AL, [SI + 4]
+        cmp AL, 0
+        je calcularColisiones_forEach_bala_continue ; si la bala esta desactivada no chequear colisiones con ella
+
+        call colisionConJugador ; SI = indexBala
+        
+        ; ESTO CALCULA LAS COLISIONES DE LAS BALAS ACTIVAS CON LOS ENEMIGOS
+        calcularColisiones_colisionesConEnemigos:
+            lea DI, buffEnemigo
+            xor BX, BX
+            mov BL, [DI + 4]
+
+            push CX
+            mov CX, arrayEnemigosLen
+            calcularColisiones_forEach_enemigo:
+                mov AX, CX
+                dec AX
+                mov DX, enemigoDataLen
+                mul DX
+                lea DI, arrayEnemigos
+                add DI, AX                      ; DI = index del enemigo actual en el array de enemigos
+
+                call colisionConEnemigo         ; DI = indexEnemigo, SI = indexBala, BX = tamaño sprite enemigo
+            loop calcularColisiones_forEach_enemigo
+
+            pop CX
+    calcularColisiones_forEach_bala_continue:
+    loop calcularColisiones_forEach_bala
+    ret
+calcularColisiones ENDP
+
+calcDisparoCoolDown PROC
+    cmp disparoCoolDown, 0
+    je  calcDisparoCoolDown_return
+
+    dec disparoCoolDown
+
+    calcDisparoCoolDown_return:
+    ret
+calcDisparoCoolDown ENDP
+
+updateGUI PROC
+    mov AH, 09
+    lea DX, puntosText
+    int 21h
+
+    mov AX, puntos
+    call writeInt
+
+    ; mov AH, 02
+    ; mov DL, 0Dh
+    ; int 21h             ; carriage return
+    ; mov DL, 0Ah
+    ; int 21h             ; line feed
+
+    mov AH, 09
+    lea DX, vidasText
+    int 21h
+
+    xor AX, AX
+    mov AL, vidas
+    call writeInt
+
+    ret
+updateGUI ENDP
+
+writeInt PROC   ; AX = numero
+    lea SI, buffTexto
+    mov CX, 0       ; contador de digitos
+    writeInt_forEach_digito:
+        xor DX, DX
+        mov BX, 10
+        div BX      ; numero % 10 (obtener el ultimo digito)
+        
+        add DX, 30h ; sumar 30h para alinear al codigo ascii de los numeros
+
+        mov BX, CX
+        mov [SI + BX], DL   ; añadir numero al buffer de texto
+
+        inc CX              ; countDigitos++
+
+        cmp AX, 0
+        jne writeInt_forEach_digito ; si todavia quedan digitos continuar procesandolos
+
+    mov AH, 02h
+    writeInt_escribir:
+        mov BX, CX
+        dec BX
+        mov DL, [SI + BX]   ; obtener digito del buffer de texto
+        int 21h             ; imprimir digito
+    loop writeInt_escribir
+    ret
+
+writeInt ENDP
 
 main PROC
     mov AX, @data
@@ -437,18 +807,64 @@ main PROC
 
     call posicionarEnemigos
 
+
     main_loop:
-        call procesarInput
+        mov AL, vidas
+        cmp vidas, 0
+        je game_over
+
+        inc frameCounter
+
+        call vSync
+        call dibujarPantalla
+
+        call updateGUI
+
         call limpiarPantalla
 
+        call procesarInput
+
         lea SI, buffJugador
-        call dibujarObjeto          ; dibujar jugador
+        call dibujarObjeto
 
         call dibujarEnemigos
         call dibujarBalas
 
-        call Delay60
+        call calcularColisiones
+
+        call calcDisparoCoolDown
+
+        cmp frameCounter, fps
+        jl  main_loop
+        mov frameCounter, 0
+
+        ; TODO AQUI ABAJO SE EJECUTA CADA 60 CICLOS
+
+        call moverEnemigos
+
     jmp main_loop
+    game_over:
+
+    ; limpiar todo para el menu de game over
+    call limpiarPantalla
+    call dibujarPantalla
+
+    mov AH, 00h   ; volver al modo texto
+    mov AL, 03h
+    int 10h
+
+    ; menú de game over
+    call updateGUI
+    mov AH, 09
+    lea DX, gameOverText
+    int 21h
+    
+    ; esperar una tecla para terminar el programa
+    tecla_para_finalizar:
+    mov AH, 01
+    int 21h
+    cmp AL, 0Dh
+    jne tecla_para_finalizar
 
     ; Terminar programa
     mov AH, 4Ch
