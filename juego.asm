@@ -33,18 +33,19 @@ gameOverText    DB 0Dh, 0Ah, 0Ah,  "GAME OVER!", 0Dh, 0Ah, 0Ah, "$"
 
 ; [GAMEPLAY]
 frameCounter        DW  0000h
-fps                 EQU 10
+fps                 DB  10
 tamUnidad           DW  0008h
+difficultyIncrease  EQU 5
 
 puntos              DW  0000h
-vidas               DB  01h     ; 3 vidas como maximo
+vidas               DB  0Bh     ; 3 vidas como maximo
 
 arrayBalasLen       EQU 0032h   ; 50 en decimal (pueden haber maximo 50 balas en escena)
 balaDataLen         EQU 0006h   ; cada bala en el array de balas tiene 6 bytes de informacion
 jugadorBalaOffset   EQU 06h     ; sin offset la bala spawnea en la esquina del sprite del jugador en vez del centro
 enemigoBalaOffset   EQU 02h     ; sin offset la bala spawnea en la esquina del sprite del jugador en vez del centro
 
-tiempoDeDisparo     EQU 10      ; 10 frames entre disparo del jugador
+tiempoDeDisparo     EQU 1      ; 10 frames entre disparo del jugador
 disparoCoolDown     DB  0
 
 arrayEnemigosLen    EQU 002Ch   ; hay 44 enemigos en escena max
@@ -57,10 +58,12 @@ dirEnemigos         DB  0       ; 0 -> se mueven a la derecha, 1 -> izquierda
 dirEnemigosTemp     DB  0       ; variable temporal para evitar que algunos enemigos se desfacen cuando cambia la direccion
 pantallaBorderSpace EQU 8       ; cantidad de pixeles a los lados de los bordes para que los enemigos no se salgan de la pantalla
 enemigoDisparoProb  EQU 25      ; (255 / enemigoDisparoProb)%
-enemigosMovY        DW  0020h     ; la posicion inicial de los enemigos (Se rompe todo si es menos que 000Ah!!!)
-
-
-
+enemigosMovX        DW  000Ah   ; la posicion inicial de los enemigos
+enemigosMovY        DW  0020h   ; la posicion inicial de los enemigos (Se rompe todo si es menos que 000Ah!!!)
+movYPasos           EQU 000Ah   ; cuando se acercan los enemigos
+limiteEnemigosMovY  EQU 0100     ; momento en el que el jugador pierde porque los enemigos se acercaron mucho
+enemigosSeAcercan   DB  0       ; booleano. para saber si los enemigos deberian de acercarse
+enemigosEliminados  DB  0       ; booleano. para saber si hay que spawnear mas enemigos
 .CODE
 
 Delay60 PROC
@@ -376,11 +379,12 @@ dibujarBalas ENDP
 posicionarEnemigos PROC
     lea SI, buffEnemigo
 
-    mov AX, [SI]
+    mov AX, enemigosMovX
+    mov [SI], AX
     mov x, AX               ; x = posInicialX
 
-    ; mov AX, [SI + 2]
     mov AX, enemigosMovY
+    mov [SI + 2], AX
     mov y, AX               ; y = posInicialY
 
     lea DI, arrayEnemigos
@@ -411,6 +415,9 @@ posicionarEnemigos PROC
 
         mov AX, distanciaEnemigosX
         add x, AX               ; posicion del siguiente enemigo
+
+        mov AL, 0
+        mov [BX + DI + 5], AL   ; enemigos.puedeDisparar = true
 
         cmp CH, 0
         jg  posicionarEnemigos_siguienteColumna
@@ -481,6 +488,7 @@ moverEnemigos PROC
     mov CX, -1
     mov AL, dirEnemigos
     mov dirEnemigosTemp, AL
+    mov enemigosEliminados, 1
     moverEnemigos_forEach_enemigo:
         inc CX
         cmp CX, arrayEnemigosLen
@@ -498,6 +506,8 @@ moverEnemigos PROC
         cmp AH, 0
         je  moverEnemigos_forEach_enemigo
 
+        mov enemigosEliminados, 0           ; no estan todos los enemigos eliminados puesto que llegamos a este punto
+
         mov AL, dirEnemigosTemp
         cmp AL, 0
         je  moverEnemigos_moverDerecha
@@ -510,13 +520,7 @@ moverEnemigos PROC
             cmp AX, pantallaBorderSpace
             jg  moverEnemigos_calcularDisparo  ; si la posicion del enemigo es 0, hay que ir hacia la otra direccion
             mov dirEnemigos, 0            ; ahora se mueven a la derecha
-            push CX
-            push BX
-            push DI
-            call acercarEnemigos
-            pop DI
-            pop BX
-            pop CX
+            mov enemigosSeAcercan, 1
             
             jmp moverEnemigos_calcularDisparo
 
@@ -534,13 +538,7 @@ moverEnemigos PROC
             cmp AX, pantallaX
             jl  moverEnemigos_calcularDisparo  ; si la posicion del enemigo es 0, hay que ir hacia la otra direccion
             mov dirEnemigos, 1            ; ahora se mueven a la izquierda
-            push CX
-            push BX
-            push DI
-            call acercarEnemigos
-            pop DI
-            pop BX
-            pop CX
+            mov enemigosSeAcercan, 1
 
         moverEnemigos_calcularDisparo:
         mov AH, [DI + BX + 5]               ; AH = enemigo.puedeDisparar
@@ -554,7 +552,7 @@ moverEnemigos PROC
         push CX
         mov AX, [DI + BX]       ; AX = enemigo.posX
         mov DX, [DI + BX + 2]   ; DX = enemigo.posY
-        add DX, 5               ; añadir un poco de offset para que no spawneen dentro de los enemigos y se maten solos
+        add DX, 0Fh       ; añadir un poco de offset para que no spawneen dentro de los enemigos y se maten solos
         mov CH, 2               ; la bala va para abajo
         mov CL, 8               ; y se mueve a 8 unidades por frame
         mov SI, enemigoBalaOffset
@@ -564,10 +562,30 @@ moverEnemigos PROC
         jmp moverEnemigos_forEach_enemigo
     
     moverEnemigos_return:
+
+    mov AL, enemigosSeAcercan
+    cmp AL, 0
+    je  moverEnemigos_return_final
+    mov AL, 0
+    mov enemigosSeAcercan, AL
+    call acercarEnemigos
+
+    moverEnemigos_return_final:
+    mov AL, enemigosEliminados
+    cmp AL, 0
+    je  moverEnemigos_return_final_final
+
+    sub fps, difficultyIncrease
+    call posicionarEnemigos
+
+    moverEnemigos_return_final_final:
     ret
 moverEnemigos ENDP
 
 acercarEnemigos PROC
+    mov AH, 02
+    mov DL, 42h
+    int 21h
     mov CX, -1
     acercarEnemigos_forEach_enemigo:
         inc CX
@@ -580,9 +598,24 @@ acercarEnemigos PROC
         mov BX, AX                          ; BX = enemigoIndex
 
         lea DI, arrayEnemigos
-        mov AX, 1
-        add [DI + BX + 2], AX               ; bajar enemigo
+
+        mov AH, [DI + BX + 4]
+        cmp AH, 0
+        je  acercarEnemigos_forEach_enemigo ; no moverlo si está muerto
+
+        mov AX, [DI + BX + 2]
+        add AX, movYPasos
+        mov [DI + BX + 2], AX               ; bajar enemigo
+
+        cmp AX, limiteEnemigosMovY
+        cmp AX, 170
+        jae acercarEnemigos_perderPorAcercamiento   ; si ya se acercaron mucho perder
+
         jmp acercarEnemigos_forEach_enemigo
+
+    acercarEnemigos_perderPorAcercamiento:
+    mov AL, 0
+    mov vidas, AL       ; set vidas a 0
 
     acercarEnemigos_return:
     ret
@@ -834,7 +867,9 @@ main PROC
 
         call calcDisparoCoolDown
 
-        cmp frameCounter, fps
+        xor AX, AX
+        mov AL, fps
+        cmp frameCounter, AX
         jl  main_loop
         mov frameCounter, 0
 
