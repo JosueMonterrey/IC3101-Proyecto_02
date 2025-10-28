@@ -7,19 +7,24 @@
 spriteJugador   DB '..\PLAYER.BIN', 0
 spriteEnemigo   DB '..\ENEMY.BIN',  0
 spriteBala      DB '..\BULLET.BIN', 0
+spriteBarrera   DB '..\WALL.BIN',   0
 handle          DW ?                    ; Handle del archivo a leer
 
 buffPantalla    DB 64000 DUP (?)
-buffJugador     DB 264 DUP (?) ; Buffer para leer bytes del jugador
-buffEnemigo     DB 264 DUP (?) ; Buffer para leer bytes del enemigo
+buffJugador     DB 261 DUP (?) ; Buffer para leer bytes del jugador
+buffEnemigo     DB 261 DUP (?) ; Buffer para leer bytes del enemigo
 buffBala        DB 32 DUP (?) ; Buffer para leer bytes de la bala
-buffTexto       DB 10 DUP (?)   ; buffer para leer bytes de texto
+buffBarrera     DB 69 DUP (?) ; Buffer para leer bytes de las barreras
+buffTexto       DB 9 DUP (?)   ; buffer para leer bytes de texto
 
 ; Informacion de cada bala en la escena [posX (WORD), posY (WORD), direccion (BYTE), desplazamiento (BYTE)]
-arrayBalas      DB 300 DUP (0)
+arrayBalas      DB 120 DUP (0)
 
 ; Informacion de cada enemigo en la escena [posX (WORD), posY (WORD), estaVivo (BYTE), puedeDisparar (BYTE)]
 arrayEnemigos   DB 330 DUP (0)
+
+; Informacion de cada barrera en la escena [posX (WORD), posY (WORD), destruida (BYTE)]
+arrayBarreras   DB 160 DUP (0)
 
 ; [GRAFICOS]
 pantallaX   DW 320
@@ -29,23 +34,24 @@ y           DW 0
 
 puntosText      DB "Puntos: $"
 vidasText       DB " Vidas: $"
-gameOverText    DB 0Dh, 0Ah, 0Ah,  "GAME OVER!", 0Dh, 0Ah, 0Ah, "$"
+gameOverText    DB "GAME OVER!", 0Dh, 0Ah, 0Ah, "$"
+finalizarText   DB 0Dh, 0Ah, 0Ah, "<Presione ENTER para salir>", 0Dh, 0Ah, 0Ah, "$"
 
 ; [GAMEPLAY]
 frameCounter        DW  0000h
-fps                 DB  10
+fps                 DB  30
 tamUnidad           DW  0008h
 difficultyIncrease  EQU 5
 
 puntos              DW  0000h
-vidas               DB  0Bh     ; 3 vidas como maximo
+vidas               DB  03h     ; 3 vidas como maximo
 
-arrayBalasLen       EQU 0032h   ; 50 en decimal (pueden haber maximo 50 balas en escena)
+arrayBalasLen       EQU 0014h   ; 50 en decimal (pueden haber maximo 50 balas en escena)
 balaDataLen         EQU 0006h   ; cada bala en el array de balas tiene 6 bytes de informacion
 jugadorBalaOffset   EQU 06h     ; sin offset la bala spawnea en la esquina del sprite del jugador en vez del centro
 enemigoBalaOffset   EQU 02h     ; sin offset la bala spawnea en la esquina del sprite del jugador en vez del centro
 
-tiempoDeDisparo     EQU 1      ; 10 frames entre disparo del jugador
+tiempoDeDisparo     EQU 10      ; 10 frames entre disparo del jugador
 disparoCoolDown     DB  0
 
 arrayEnemigosLen    EQU 002Ch   ; hay 44 enemigos en escena max
@@ -57,26 +63,22 @@ velocidadEnemigos   EQU 8       ; cuantos pixeles por actualizacion se mueven lo
 dirEnemigos         DB  0       ; 0 -> se mueven a la derecha, 1 -> izquierda
 dirEnemigosTemp     DB  0       ; variable temporal para evitar que algunos enemigos se desfacen cuando cambia la direccion
 pantallaBorderSpace EQU 8       ; cantidad de pixeles a los lados de los bordes para que los enemigos no se salgan de la pantalla
-enemigoDisparoProb  EQU 25      ; (255 / enemigoDisparoProb)%
+enemigoDisparoProb  EQU 60      ; (255 / enemigoDisparoProb)%
 enemigosMovX        DW  000Ah   ; la posicion inicial de los enemigos
 enemigosMovY        DW  0020h   ; la posicion inicial de los enemigos (Se rompe todo si es menos que 000Ah!!!)
 movYPasos           EQU 000Ah   ; cuando se acercan los enemigos
-limiteEnemigosMovY  EQU 0100     ; momento en el que el jugador pierde porque los enemigos se acercaron mucho
+limiteEnemigosMovY  EQU 0100    ; momento en el que el jugador pierde porque los enemigos se acercaron mucho
 enemigosSeAcercan   DB  0       ; booleano. para saber si los enemigos deberian de acercarse
 enemigosEliminados  DB  0       ; booleano. para saber si hay que spawnear mas enemigos
-.CODE
 
-Delay60 PROC
-    ; MOV CX, 400  ; ajustar según velocidad del CPU
-    ; D1:
-    ;     MOV DX, 400
-    ; D2:
-    ;     DEC DX
-    ;     JNZ D2
-    ;     DEC CX
-    ;     JNZ D1
-    RET
-Delay60 ENDP
+barreraDataLen      EQU 5       ; cada barrear en el array de barreras tiene 5 bytes de informacion
+arrayBarrerasLen    EQU 32
+barreasCantGrupos   EQU 4       ; cuantos grupos de barreras hay
+barreraGrupoCantX   EQU 4       ; cada grupo de barreas es
+barreraGrupoCantY   EQU 2       ; de 4 columnas * 2 filas
+barreraGrupoSep     EQU 30      ; cuantos pixeles separan una barrera de la otra
+
+.CODE
 
 byteAleatorio PROC  ; ret: AL = byte aleatorio
     in al, 40h       ; lee el contador del temporizador
@@ -376,6 +378,87 @@ dibujarBalas PROC
     ret
 dibujarBalas ENDP
 
+posicionarBarreras PROC
+    lea SI, buffBarrera
+
+    mov AX, [SI]
+    mov x, AX
+
+    mov AX, [SI + 2]
+    mov y, AX
+
+    xor AX, AX
+    mov AL, [SI + 4]
+    mov BX, AX              ; BX = tamaño sprite barrera
+
+    lea DI, arrayBarreras
+
+    mov CX, barreraGrupoCantY
+    posicionarBarreras_fila:
+        push CX
+        mov CX, barreasCantGrupos
+        posicionarBarreras_grupos:
+            push CX
+            mov CX, barreraGrupoCantX
+            posicionarBarreras_columnas:
+                mov AX, x
+                mov [DI], AX    ; arrayBarreras[barreraIndex].posX = x
+
+                mov AX, y
+                mov [DI + 2], AX    ; arrayBarreras[barreraIndex].posY = y
+
+                add x, BX
+                add DI, barreraDataLen ; apuntar a la siguiente barrera en el array
+            loop posicionarBarreras_columnas
+
+            add x, barreraGrupoSep  ;   separar los dos grupos
+            pop CX
+        loop posicionarBarreras_grupos
+
+        mov AX, [SI]
+        mov x, AX       ; reiniciar posX
+        add y, BX       ; bajar una fila
+        pop CX
+    loop posicionarBarreras_fila
+
+    ret
+posicionarBarreras ENDP
+
+dibujarBarreras PROC
+    mov CX, -1
+    dibujarBarreras_forEach_barrera:
+        inc CX
+        cmp CX, arrayBarrerasLen
+        jge dibujarBarreras_return          ; salir del ciclo si ya iteramos sobre todas las barreras del array
+
+        mov AX, barreraDataLen
+        mov BX, CX
+        mul BX
+        mov BX, AX                          ; BX = barreraIndex
+
+        lea DI, arrayBarreras
+        lea SI, buffBarrera
+
+        mov AH, [DI + BX + 4]               ; AH = barrera.destruida
+        cmp AH, 1
+        je  dibujarBarreras_forEach_barrera
+
+        mov AX, [DI + BX]                   ; AX = arrayBarreras[barreraIndex].posX
+        mov [SI], AX                        ; buffBarrera.posX = AX
+
+        mov AX, [DI + BX + 2]               ; AX = arrayBarreras[barreraIndex].posY
+        mov [SI + 2], AX                    ; buffBarrera.posY = AX
+
+        push CX
+        call dibujarObjeto
+        pop CX
+
+        jmp dibujarBarreras_forEach_barrera
+    
+    dibujarBarreras_return:
+    ret
+dibujarBarreras ENDP
+
 posicionarEnemigos PROC
     lea SI, buffEnemigo
 
@@ -583,9 +666,6 @@ moverEnemigos PROC
 moverEnemigos ENDP
 
 acercarEnemigos PROC
-    mov AH, 02
-    mov DL, 42h
-    int 21h
     mov CX, -1
     acercarEnemigos_forEach_enemigo:
         inc CX
@@ -713,6 +793,41 @@ colisionConEnemigo PROC     ; DI = indexEnemigo, SI = indexBala, BX = tamaño sp
     ret
 colisionConEnemigo ENDP
 
+colisionConBarrera PROC     ; DI = indexBarrera, SI = indexBala, BX = tamaño sprite barrera
+    mov AL, [DI + 4]
+    cmp AL, 1
+    je  colisionConBarrera_return ; si la berrera está destruida no chequear colisiones con ella
+
+    mov AX, [SI]    ; bala.posX
+    mov DX, [DI]    ; barrera.posX
+
+    cmp AX, DX
+    jl  colisionConBarrera_return ; si la bala está más a la izquierda de la barrera no hay colision
+
+    add DX, BX  ; posX de la esquina derecha del sprite de la barrera
+    cmp AX, DX
+    jg  colisionConBarrera_return ; si la bala está más a la derecha de la barrera no hay colision
+
+    mov AX, [SI + 2]    ; bala.posY
+    mov DX, [DI + 2]    ; barrera.posY
+
+    cmp AX, DX
+    jl  colisionConBarrera_return ; si la bala está más arriba de la barrera no hay colision
+
+    add DX, BX  ; posY del lado inferior del sprite de la barrera
+    cmp AX, DX
+    jg  colisionConBarrera_return ; si la bala está más abajo de la barrera no hay colision
+
+    ; sí hay colision!
+    mov AL, 0
+    mov [SI + 4], AL       ; set bala desactivada
+    mov AL, 1
+    mov [DI + 4], AL       ; set barrera destruida
+    
+    colisionConBarrera_return:
+    ret
+colisionConBarrera ENDP
+
 calcularColisiones PROC
     mov CX, arrayBalasLen
     calcularColisiones_forEach_bala:
@@ -728,6 +843,8 @@ calcularColisiones PROC
         je calcularColisiones_forEach_bala_continue ; si la bala esta desactivada no chequear colisiones con ella
 
         call colisionConJugador ; SI = indexBala
+
+        push CX
         
         ; ESTO CALCULA LAS COLISIONES DE LAS BALAS ACTIVAS CON LOS ENEMIGOS
         calcularColisiones_colisionesConEnemigos:
@@ -735,7 +852,6 @@ calcularColisiones PROC
             xor BX, BX
             mov BL, [DI + 4]
 
-            push CX
             mov CX, arrayEnemigosLen
             calcularColisiones_forEach_enemigo:
                 mov AX, CX
@@ -748,7 +864,25 @@ calcularColisiones PROC
                 call colisionConEnemigo         ; DI = indexEnemigo, SI = indexBala, BX = tamaño sprite enemigo
             loop calcularColisiones_forEach_enemigo
 
-            pop CX
+        ; ESTO CALCULA LAS COLISIONES DE LAS BALAS ACTIVAS CON LAS BARRERAS
+        calcularColisiones_colisionesConBarreras:
+            lea DI, buffBarrera
+            xor BX, BX
+            mov BL, [DI + 4]
+
+            mov CX, arrayBarrerasLen
+            calcularColisiones_forEach_barrera:
+                mov AX, CX
+                dec AX
+                mov DX, barreraDataLen
+                mul DX
+                lea DI, arrayBarreras
+                add DI, AX                      ; DI = index de la barrera actual en el array de barreras
+
+                call colisionConBarrera         ; DI = indexBarrera, SI = indexBala, BX = tamaño sprite barrera
+            loop calcularColisiones_forEach_barrera
+
+        pop CX
     calcularColisiones_forEach_bala_continue:
     loop calcularColisiones_forEach_bala
     ret
@@ -838,8 +972,12 @@ main PROC
     lea SI, buffBala
     call cargarObjeto
 
-    call posicionarEnemigos
+    lea DI, spriteBarrera
+    lea SI, buffBarrera
+    call cargarObjeto
 
+    call posicionarEnemigos
+    call posicionarBarreras
 
     main_loop:
         mov AL, vidas
@@ -860,6 +998,10 @@ main PROC
         lea SI, buffJugador
         call dibujarObjeto
 
+        lea SI, buffBarrera
+        call dibujarObjeto
+
+        call dibujarBarreras
         call dibujarEnemigos
         call dibujarBalas
 
@@ -889,9 +1031,12 @@ main PROC
     int 10h
 
     ; menú de game over
-    call updateGUI
     mov AH, 09
     lea DX, gameOverText
+    int 21h
+    call updateGUI
+    mov AH, 09
+    lea DX, finalizarText
     int 21h
     
     ; esperar una tecla para terminar el programa
