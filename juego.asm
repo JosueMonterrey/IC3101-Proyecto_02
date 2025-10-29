@@ -1058,8 +1058,7 @@ main PROC
     call limpiarPantalla
     call dibujarPantalla
 
-    mov AH, 00h   ; volver al modo texto
-    mov AL, 03h
+    mov AX, 0003h   ; volver al modo texto
     int 10h
 
     ; menú de game over
