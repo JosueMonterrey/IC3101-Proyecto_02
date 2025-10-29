@@ -77,6 +77,9 @@ barreraGrupoCantX   EQU 4       ; cada grupo de barreas es
 barreraGrupoCantY   EQU 2       ; de 4 columnas * 2 filas
 barreraGrupoSep     EQU 30      ; cuantos pixeles separan una barrera de la otra
 
+golpeadoCooldown    EQU 10      ; cuanto tiempo desaparece el jugador
+tiempoGolpeado      DB  0
+
 .CODE
 
 byteAleatorio PROC  ; ret: AL = byte aleatorio
@@ -713,6 +716,10 @@ acercarEnemigos PROC
 acercarEnemigos ENDP
 
 colisionConJugador PROC     ; SI = indexBala
+    mov AL, tiempoGolpeado
+    cmp tiempoGolpeado, 0
+    jne colisionConJugador_return   ; no calcular colisiones si el jugador acaba de ser golpeado
+
     lea DI, buffJugador
     xor BX, BX
     mov BL, [DI + 4]    ; BX = tamaño del sprite del jugador
@@ -738,6 +745,9 @@ colisionConJugador PROC     ; SI = indexBala
     jg  colisionConJugador_return ; si la bala está más abajo del jugador no hay colision
 
     ; sí hay colision!
+    mov AL, golpeadoCooldown
+    mov tiempoGolpeado, AL
+
     mov AL, vidas
     dec AL
     mov vidas, AL          ; -1 hp
@@ -1006,8 +1016,19 @@ main PROC
 
         call procesarInput
 
+        mov AL, tiempoGolpeado
+        cmp AL, 0
+        je  main_dibujar_jugador
+
+        dec tiempoGolpeado
+
+        jmp main_no_dibujar_jugador
+
+        main_dibujar_jugador:
         lea SI, buffJugador
         call dibujarObjeto
+
+        main_no_dibujar_jugador:
 
         lea SI, buffBarrera
         call dibujarObjeto
