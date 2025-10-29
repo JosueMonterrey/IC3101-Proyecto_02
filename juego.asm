@@ -35,7 +35,6 @@ y           DW 0
 puntosText      DB "Puntos: $"
 vidasText       DB " Vidas: $"
 gameOverText    DB "GAME OVER!", 0Dh, 0Ah, 0Ah, "$"
-finalizarText   DB 0Dh, 0Ah, 0Ah, "<Presione ENTER para salir>", 0Dh, 0Ah, 0Ah, "$"
 
 ; [GAMEPLAY]
 frameCounter        DW  0000h
@@ -180,13 +179,25 @@ procesarInput PROC
     mov AH, 00h
     int 16h     ; leer la tecla presionada. Se guarda en AL
     
-    cmp AH, 4Dh
+    cmp AH, 4Dh                 ; flecha derecha
     je  .inputTeclaDerecha
 
-    cmp AH, 4Bh
+    cmp AL, 64h                 ; tecla 'd'
+    je  .inputTeclaDerecha
+
+    cmp AH, 4Bh                 ; flecha izquierda
+    je  .inputTeclaIzquierda
+    
+    cmp AL, 61h                 ; tecla 'a'
     je  .inputTeclaIzquierda
 
-    cmp AH, 48h
+    cmp AH, 48h                 ; flecha arriba
+    je  .inputTeclaDisparar
+
+    cmp AL, 77h                 ; tecla 'w'
+    je  .inputTeclaDisparar
+
+    cmp AL, 20h                 ; barra espaciadora
     je  .inputTeclaDisparar
 
     jmp .return
@@ -1035,16 +1046,6 @@ main PROC
     lea DX, gameOverText
     int 21h
     call updateGUI
-    mov AH, 09
-    lea DX, finalizarText
-    int 21h
-    
-    ; esperar una tecla para terminar el programa
-    tecla_para_finalizar:
-    mov AH, 01
-    int 21h
-    cmp AL, 0Dh
-    jne tecla_para_finalizar
 
     ; Terminar programa
     mov AH, 4Ch
